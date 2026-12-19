@@ -115,7 +115,19 @@ function Proposte({ a, A }) {
   );
 }
 
-function LogoCard({ a, A, id }) {
+function LogoDl({ f }) {
+  const [dim, setDim] = useState(null);
+  useEffect(() => { const im = new Image(); im.onload = () => setDim(`${im.naturalWidth}×${im.naturalHeight}px`); im.src = fileUrl(f.id); }, [f.id]);
+  const kb = f.size ? (f.size > 1048576 ? `${(f.size / 1048576).toFixed(1)} MB` : `${Math.round(f.size / 1024)} KB`) : "";
+  return (
+    <div className="logo-dl" data-testid="logo-download-box">
+      <a className="btn sm primary" href={fileUrl(f.id, 1)} download data-testid="logo-download-btn"><Ico n="download" s={14} />Scarica originale</a>
+      <span className="small muted" data-testid="logo-download-info">{[f.name, dim, kb].filter(Boolean).join(" · ")}</span>
+    </div>
+  );
+}
+
+function LogoCard({ a, A, id, user }) {
   return (
     <div className="card" data-testid="detail-logo-card"><h3 style={{ marginBottom: 10 }}>Loghi proposti</h3>
       {a.sceltaFinale && <p className="small muted" style={{ marginBottom: 8 }}>Scelta definitiva: le proposte non scelte sono state eliminate.</p>}
@@ -123,6 +135,7 @@ function LogoCard({ a, A, id }) {
         <div key={i} className={`logo-slot ${a.logoScelto === i ? "chosen" : ""}`} data-testid={`logo-slot-${i}`}>
           <div className="row between"><b>Logo {i + 1}</b>{a.logoScelto === i && <Badge k="accent">Scelto</Badge>}</div>
           <div className="img">{f ? <img src={fileUrl(f.id)} alt="" /> : <span className="small muted">Vuoto</span>}</div>
+          {f && a.logoScelto === i && user?.is_super && <LogoDl f={f} />}
           {f ? (!a.sceltaFinale && <button className="btn sm" onClick={() => A("logo", { idx: i, file: null }, "Logo rimosso")} data-testid={`logo-remove-${i}`}>Rimuovi</button>)
             : <UploadBox small label="Carica" hint="PNG, JPG o SVG" accept="image/*,.svg" owner={id} testid={`logo-upload-${i}`} onDone={(r) => A("logo", { idx: i, file: r.id }, "Logo caricato")} />}
         </div>); })}</div>
