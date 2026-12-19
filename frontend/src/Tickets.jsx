@@ -21,20 +21,20 @@ export default function Tickets({ role, initial, affId, user }) {
   return (
     <div className="tk" data-testid="tickets-view">
       <div className="tk-list">
-        {!admin && <button className="btn primary" onClick={() => { setNuovo(true); setSel(null); }} data-testid="ticket-new-btn">+ Nuovo ticket</button>}
+        {(!admin || !affId) && <button className="btn primary" onClick={() => { setNuovo(true); setSel(null); }} data-testid="ticket-new-btn">+ Nuovo ticket</button>}
         <div className="row chips">{["aperti", "chiusi", "tutti"].map((f) => <button key={f} className={`chip ${filter === f ? "on" : ""}`} onClick={() => setFilter(f)} data-testid={`ticket-filter-${f}`}>{f[0].toUpperCase() + f.slice(1)}</button>)}</div>
         {admin && <select value={rep} onChange={(e) => setRep(e.target.value)} data-testid="ticket-reparto-filter"><option value="">Tutti i reparti</option>{R.map((r) => <option key={r.id} value={r.id}>{r.nome}</option>)}</select>}
         {V.length ? V.map((t) => (
           <button key={t.id} className={`tk-item ${sel === t.id ? "on" : ""} ${unread(t) ? "unread" : ""}`} onClick={() => { setSel(t.id); setNuovo(false); }} data-testid="ticket-item">
             <div className="row between"><span><span className="tknum">#{t.num}</span><Badge k={ST[t.stato][1]}>{ST[t.stato][0]}</Badge></span><Badge k={PR[t.priorita]}>{t.priorita}</Badge></div>
             <div className="t" style={{ marginTop: 6 }}>{t.oggetto}</div>
-            <div className="small muted">{t.reparto && <span className="tkrep" data-testid="ticket-item-reparto">{rn[t.reparto] || "—"}</span>}{admin && t.agenzia ? t.agenzia + " · " : ""}{fdt(t.createdAt)}</div>
+            <div className="small muted">{t.tipo === "interno" && <span className="tkrep int" data-testid="ticket-item-internal">Interno</span>}{t.reparto && <span className="tkrep" data-testid="ticket-item-reparto">{rn[t.reparto] || "—"}</span>}{admin && t.tipo === "interno" ? `${t.creatoDa?.id === user?.id ? "a " + t.destinatario?.nome : "da " + t.creatoDa?.nome} · ` : admin && t.agenzia ? t.agenzia + " · " : ""}{fdt(t.createdAt)}</div>
             {admin && <div className={`tkown ${t.assegnato ? "" : "free"}`} data-testid="ticket-item-owner">{t.assegnato ? `In carico a ${t.assegnato.id === user?.id ? "te" : t.assegnato.nome}` : "Non assegnato"}</div>}
           </button>
         )) : <Empty>Nessun ticket.</Empty>}
       </div>
       <div>
-        {nuovo && <NewTicket R={R} onDone={(t) => { setNuovo(false); reload(); setSel(t.id); }} />}
+        {nuovo && (admin ? <AdminNewTicket R={R} user={user} onDone={(t) => { setNuovo(false); reload(); setSel(t.id); }} /> : <NewTicket R={R} onDone={(t) => { setNuovo(false); reload(); setSel(t.id); }} />)}
         {sel && !nuovo && <TicketDetail id={sel} admin={admin} R={R} rn={rn} user={user} onChange={reload} />}
         {!sel && !nuovo && <Empty>Seleziona un ticket {admin ? "" : "o aprine uno nuovo"}.</Empty>}
       </div>
@@ -60,6 +60,36 @@ function NewTicket({ R, onDone }) {
     </div>
   );
 }
+
+function AdminNewTicket({ R, user, onDone }) {
+  const [X] = useLoad("/admin/ticket-targets");
+  const [f, setF] = useState({ verso: "affiliato", affId: "", destinatarioId: "", oggetto: "", priorita: "media", testo: "", reparto: user.reparti?.[0] || "" });
+  const act = useAction();
+  if (!X) return null;
+  const aff = f.verso === "affiliato";
+  const myR = user.reparti?.length ? R.filter((r) => user.reparti.includes(r.id)) : R;
+  const ok = f.oggetto.trim() && f.testo.trim() && (aff ? f.affId && f.reparto : f.destinatarioId);
+  const send = async () => { const r = await act(() => post("/admin/tickets", { ...f, affId: aff ? f.affId : "", destinatarioId: aff ? "" : f.destinatarioId }), "Ticket aperto"); if (r && r.id) onDone(r); };
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  return (
+    <div className="card" data-testid="admin-ticket-new-form">
+      <h3 style={{ marginBottom: 12 }}>Nuovo ticket</h3>
+      <div style={{ display: "grid", gap: 12 }}>
+        <div className="seg" data-testid="admin-ticket-verso">{[["affiliato", "A un affiliato"], ["interno", "A un collega del team"]].map(([k, l]) => <button key={k} type="button" className={f.verso === k ? "on" : ""} onClick={() => setF({ ...f, verso: k })} data-testid={`admin-ticket-verso-${k}`}>{l}</button>)}</div>
+        {aff ? <div className="grid2">
+          <Field label="Affiliato"><select value={f.affId} onChange={set("affId")} data-testid="admin-ticket-aff"><option value="">Scegli…</option>{X.affiliati.map((a) => <option key={a.id} value={a.id}>{a.nome}</option>)}</select></Field>
+          <Field label="Reparto"><select value={f.reparto} onChange={set("reparto")} data-testid="admin-ticket-reparto"><option value="">Scegli…</option>{myR.map((r) => <option key={r.id} value={r.id}>{r.nome}</option>)}</select></Field>
+        </div> : <Field label="Collega"><select value={f.destinatarioId} onChange={set("destinatarioId")} data-testid="admin-ticket-dest"><option value="">Scegli…</option>{X.team.map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}</select></Field>}
+        <Field label="Oggetto"><input type="text" value={f.oggetto} onChange={set("oggetto")} data-testid="admin-ticket-subject" /></Field>
+        <Field label="Priorità"><select value={f.priorita} onChange={set("priorita")} data-testid="admin-ticket-priority"><option value="bassa">Bassa</option><option value="media">Media</option><option value="alta">Alta</option></select></Field>
+        <Field label="Messaggio"><textarea value={f.testo} onChange={set("testo")} data-testid="admin-ticket-text" /></Field>
+        <p className="small muted">{aff ? "L'affiliato riceve email e notifica e risponde dalla sua area Ticket. Il ticket risulta in carico a te." : "Il collega riceve notifica ed email. I ticket interni li vedete solo voi due (e chi ha accesso completo); l'affiliato non li vede mai."}</p>
+        <div className="row" style={{ justifyContent: "flex-end" }}><button className="btn primary" onClick={send} disabled={!ok} data-testid="admin-ticket-submit">Apri ticket</button></div>
+      </div>
+    </div>
+  );
+}
+
 
 function Owner({ t, user, reload }) {
   const act = useAction();
@@ -113,11 +143,11 @@ function TicketDetail({ id, admin, R, rn, user, onChange }) {
   return (
     <div className="card" data-testid="ticket-detail">
       <div className="card-h">
-        <div><span className="tknum">#{t.num}</span><h3 style={{ display: "inline" }}>{t.oggetto}</h3><div className="small muted">Aperto il {fdt(t.createdAt)} · priorità {t.priorita}{!admin && t.reparto ? ` · reparto ${rn[t.reparto] || ""}` : ""}</div></div>
+        <div><span className="tknum">#{t.num}</span><h3 style={{ display: "inline" }}>{t.oggetto}</h3><div className="small muted">Aperto il {fdt(t.createdAt)} · priorità {t.priorita}{t.tipo === "interno" ? ` · ticket interno tra ${t.creatoDa?.nome} e ${t.destinatario?.nome}` : ""}{!admin && t.reparto ? ` · reparto ${rn[t.reparto] || ""}` : ""}</div></div>
         {admin ? (
-          <div className="row"><select value={t.reparto || ""} onChange={(e) => move(e.target.value)} style={{ width: 190 }} data-testid="ticket-reparto-select">
+          <div className="row">{t.tipo !== "interno" && <select value={t.reparto || ""} onChange={(e) => move(e.target.value)} style={{ width: 190 }} data-testid="ticket-reparto-select">
             {!t.reparto && <option value="">Senza reparto</option>}{R.map((r) => <option key={r.id} value={r.id}>{r.nome}</option>)}
-          </select>
+          </select>}
           <select value={t.stato} onChange={(e) => status(e.target.value)} style={{ width: 170 }} data-testid="ticket-status-select">
             {Object.entries(ST).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}
           </select></div>
@@ -126,8 +156,9 @@ function TicketDetail({ id, admin, R, rn, user, onChange }) {
       {admin && <Owner t={t} user={user} reload={load} />}
       <div className="msgs" ref={box}>
         {t.messaggi.map((m, i) => {
-          const mine = (m.da === "admin") === admin;
-          return <div key={i} className={`msg ${mine ? "me" : "other"}`}>{m.testo}<small>{m.da === "admin" ? "Supporto" : "Affiliato"} · {fdt(m.at)}</small></div>;
+          const mine = t.tipo === "interno" ? m.autore?.id === user?.id : (m.da === "admin") === admin;
+          const who = m.da === "admin" ? (admin && m.autore ? (m.autore.id === user?.id ? "Tu" : m.autore.nome) : "Supporto") : "Affiliato";
+          return <div key={i} className={`msg ${mine ? "me" : "other"}`}>{m.testo}<small>{who} · {fdt(m.at)}</small></div>;
         })}
       </div>
       <textarea value={txt} onChange={(e) => setTxt(e.target.value)} placeholder={t.stato === "chiuso" && !admin ? "Rispondendo riaprirai il ticket…" : "Scrivi una risposta…"} data-testid="ticket-reply" />

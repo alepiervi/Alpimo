@@ -479,3 +479,6 @@ body{background-color:var(--bg);background-image:radial-gradient(rgba(27,117,176
 .plist{display:grid;gap:6px}
 .pitem{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 12px}
 .pitem .mono{flex:1;font-weight:600}
+.seg button{flex:1;min-width:140px;border:1.5px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer;font-weight:600;background:#fff;transition:border-color .2s,background-color .2s}
+.seg button.on{border-color:var(--primary,#1b75b0);background:#eef6fc;color:#0f4c7a}
+.tkrep.int{background:#efe7fb;color:#5a2f99}

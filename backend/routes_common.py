@@ -87,7 +87,7 @@ async def nquery(u):
         else:
             tq = {**rq, **({} if ids is None else {"affId": {"$in": list(ids)}})}
             tids = [t["id"] for t in await db.tickets.find(tq, {"_id": 0, "id": 1}).to_list(10000)]
-            ors = [{"view": None}]
+            ors = [{"view": None}, {"to": u["id"]}]
             if ids is None:
                 ors.append({"view": {"$in": [v for v in views if v != "ticket"]}})
             else:
@@ -153,6 +153,10 @@ class StatoIn(BaseModel):
 LBL = {"aperto": "Aperto", "in_lavorazione": "In lavorazione", "chiuso": "Chiuso"}
 
 
+def tk_people(t):
+    return {x for x in ((t.get("creatoDa") or {}).get("id"), (t.get("destinatario") or {}).get("id"), (t.get("assegnato") or {}).get("id")) if x}
+
+
 async def tk_access(tid, u):
     t = await db.tickets.find_one({"id": tid}, {"_id": 0})
     if not t:
@@ -161,6 +165,10 @@ async def tk_access(tid, u):
         raise HTTPException(403, "Accesso negato")
     if u["role"] == "admin" and not can(u, "ticket") and not can(u, "affiliati"):
         raise HTTPException(403, "Permesso negato")
+    if u["role"] == "admin" and t.get("tipo") == "interno":
+        if not u.get("is_super") and u["id"] not in tk_people(t):
+            raise HTTPException(404, "Ticket non trovato")
+        return t
     if u["role"] == "admin":
         ids = await scope_ids(u)
         if ids is not None and t["affId"] not in ids:
@@ -181,11 +189,15 @@ async def tickets(affId: str = "", u=Depends(current_user)):
         if ids is not None:
             q = {"affId": affId if affId in ids else {"$in": list(ids)}}
         q.update(tk_rep_q(u))
-    L = await db.tickets.find(q, {"_id": 0} if u["role"] == "admin" else {"_id": 0, "assegnato": 0, "note": 0}).sort("createdAt", -1).to_list(500)
+        q = {"tipo": {"$ne": "interno"}, **q}
+        if not affId:
+            mine = {"tipo": "interno"} if u.get("is_super") else {"tipo": "interno", "$or": [{"creatoDa.id": u["id"]}, {"destinatario.id": u["id"]}, {"assegnato.id": u["id"]}]}
+            q = {"$or": [q, mine]}
+    L = await db.tickets.find(q, {"_id": 0} if u["role"] == "admin" else {"_id": 0, "assegnato": 0, "note": 0, "creatoDa": 0, "messaggi.autore": 0}).sort("createdAt", -1).to_list(500)
     if u["role"] == "admin":
         names = {a["id"]: aff_name(a) for a in await db.affiliates.find({"id": {"$in": list({t["affId"] for t in L})}}, {"_id": 0}).to_list(1000)}
         for t in L:
-            t["agenzia"] = names.get(t["affId"], "")
+            t["agenzia"] = names.get(t.get("affId"), "")
     return L
 
 
@@ -212,6 +224,68 @@ async def new_ticket(body: TicketIn, u=Depends(current_user)):
     return t
 
 
+class AdminTicketIn(BaseModel):
+    oggetto: str
+    testo: str
+    priorita: str = "media"
+    reparto: str = ""
+    affId: str = ""
+    destinatarioId: str = ""
+
+
+async def ping_people(t, u, testo, subject, body):
+    for pid in tk_people(t) - {u["id"]}:
+        await notify(pid, testo, "ticket", t["id"])
+        x = await db.users.find_one({"id": pid, "active": {"$ne": False}}, {"_id": 0, "email": 1})
+        if x and subject:
+            await send_mail(x["email"], subject, body, t["id"])
+
+
+@router.get("/admin/ticket-targets")
+async def ticket_targets(u=Depends(current_user)):
+    team_only(u)
+    team = [who(x) for x in await db.users.find({"role": "admin", "active": {"$ne": False}, "id": {"$ne": u["id"]}}, {"_id": 0, "id": 1, "nome": 1, "email": 1}).to_list(500)]
+    ids = await scope_ids(u)
+    q = {"stato": {"$ne": "bozza"}, **({} if ids is None else {"id": {"$in": list(ids)}})}
+    aff = [{"id": a["id"], "nome": aff_name(a)} for a in await db.affiliates.find(q, {"_id": 0}).to_list(5000)]
+    return {"team": team, "affiliati": sorted(aff, key=lambda x: x["nome"].lower())}
+
+
+@router.post("/admin/tickets")
+async def admin_new_ticket(body: AdminTicketIn, u=Depends(current_user)):
+    team_only(u)
+    if not body.oggetto.strip() or not body.testo.strip():
+        raise HTTPException(400, "Compila oggetto e messaggio")
+    n = "T-" + str(await next_seq("ticket")).zfill(4)
+    me = who(u)
+    base = {"id": uid(), "num": n, "oggetto": body.oggetto.strip(), "priorita": body.priorita, "createdAt": nowiso(), "creatoDa": me,
+            "messaggi": [{"da": "admin", "autore": me, "testo": body.testo.strip(), "at": nowiso()}]}
+    if body.destinatarioId:
+        x = await db.users.find_one({"id": body.destinatarioId, "role": "admin", "active": {"$ne": False}}, {"_id": 0, "password_hash": 0})
+        if not x or x["id"] == u["id"]:
+            raise HTTPException(400, "Scegli un collega valido")
+        t = {**base, "tipo": "interno", "affId": None, "destinatario": who(x), "assegnato": {**who(x), "at": nowiso()}, "stato": "aperto",
+             "reparto": body.reparto if await db.reparti.find_one({"id": body.reparto}) else "", "lettoAdmin": True, "lettoAff": True}
+        await db.tickets.insert_one(dict(t))
+        await ping_people(t, u, f"<b>{me['nome']}</b> ti ha aperto il ticket interno <b>#{n}</b>: {t['oggetto']}", f"[Ticket #{n}] Nuovo ticket interno da {me['nome']}", f"Ciao {t['destinatario']['nome']},\n\n{me['nome']} ti ha aperto il ticket interno #{n} \"{t['oggetto']}\" (priorità {t['priorita']}):\n\n{body.testo.strip()}")
+    else:
+        a = await db.affiliates.find_one({"id": body.affId}, {"_id": 0})
+        ids = await scope_ids(u)
+        if not a or (ids is not None and a["id"] not in ids):
+            raise HTTPException(400, "Scegli l'affiliato")
+        if not await db.reparti.find_one({"id": body.reparto}):
+            raise HTTPException(400, "Scegli il reparto")
+        rq = tk_rep_q(u)
+        if rq and body.reparto not in rq["reparto"]["$in"]:
+            raise HTTPException(403, "Puoi aprire ticket solo nei tuoi reparti")
+        t = {**base, "tipo": "affiliato", "affId": a["id"], "reparto": body.reparto, "stato": "in_lavorazione", "assegnato": {**me, "at": nowiso()}, "lettoAdmin": True, "lettoAff": False}
+        await db.tickets.insert_one(dict(t))
+        await send_mail(a["email"], f"[Ticket #{n}] {t['oggetto']}", f"Ciao {aff_name(a)},\n\nil team Alpimo ti ha scritto (ticket #{n}):\n\n{body.testo.strip()}\n\nPuoi rispondere dalla sezione Ticket del portale.", t["id"])
+        await notify(a["id"], f"Il team ti ha scritto: ticket <b>#{n}</b> – {t['oggetto']}", "ticket", t["id"])
+    t.pop("_id", None)
+    return t
+
+
 @router.get("/tickets/{tid}")
 async def get_ticket(tid: str, u=Depends(current_user)):
     t = await tk_access(tid, u)
@@ -222,6 +296,9 @@ async def get_ticket(tid: str, u=Depends(current_user)):
     if u["role"] != "admin":
         t.pop("assegnato", None)
         t.pop("note", None)
+        t.pop("creatoDa", None)
+        for m in t.get("messaggi", []):
+            m.pop("autore", None)
     return t
 
 
@@ -300,9 +377,16 @@ async def ticket_msg(tid: str, body: MsgIn, u=Depends(current_user)):
     t = await tk_access(tid, u)
     if not body.testo.strip():
         raise HTTPException(400, "Scrivi un messaggio")
+    msg = {"da": "admin" if u["role"] == "admin" else "affiliato", "testo": body.testo.strip(), "at": nowiso()}
+    if u["role"] == "admin":
+        msg["autore"] = who(u)
+    if t.get("tipo") == "interno":
+        st = "in_lavorazione" if t["stato"] == "aperto" and u["id"] != t["creatoDa"]["id"] else t["stato"]
+        await db.tickets.update_one({"id": tid}, {"$push": {"messaggi": msg}, "$set": {"stato": st}})
+        await ping_people(t, u, f"<b>{msg['autore']['nome']}</b> ha risposto al ticket interno <b>#{t['num']}</b>", f"[Ticket #{t['num']}] Nuova risposta da {msg['autore']['nome']}", f"{msg['autore']['nome']} ha risposto al ticket interno #{t['num']} \"{t['oggetto']}\":\n\n{msg['testo']}")
+        return {"ok": True}
     a = await db.affiliates.find_one({"id": t["affId"]}, {"_id": 0})
     ag, n = aff_name(a), t["num"]
-    msg = {"da": "admin" if u["role"] == "admin" else "affiliato", "testo": body.testo.strip(), "at": nowiso()}
     if u["role"] == "admin":
         st = "in_lavorazione" if t["stato"] == "aperto" else t["stato"]
         upd = {"lettoAff": False, "lettoAdmin": True, "stato": st}
@@ -325,6 +409,10 @@ async def ticket_status(tid: str, body: StatoIn, u=Depends(current_user)):
     t = await tk_access(tid, u)
     if body.stato not in LBL:
         raise HTTPException(400, "Stato non valido")
+    if t.get("tipo") == "interno":
+        await db.tickets.update_one({"id": tid}, {"$set": {"stato": body.stato}})
+        await ping_people(t, u, f"Ticket interno <b>#{t['num']}</b>: stato {LBL[body.stato]}", None, None)
+        return {"ok": True}
     a = await db.affiliates.find_one({"id": t["affId"]}, {"_id": 0})
     ag, n = aff_name(a), t["num"]
     if u["role"] == "affiliate":
@@ -345,7 +433,7 @@ async def ticket_reparto(tid: str, body: RepIn, u=Depends(current_user)):
     if u["role"] != "admin" or not can(u, "ticket"):
         raise HTTPException(403, "Permesso negato")
     t = await tk_access(tid, u)
-    if not await db.reparti.find_one({"id": body.reparto}):
+    if t.get("tipo") == "interno" or not await db.reparti.find_one({"id": body.reparto}):
         raise HTTPException(400, "Reparto non valido")
     if body.reparto == t.get("reparto"):
         return {"ok": True}
